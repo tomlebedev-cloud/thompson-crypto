@@ -58,6 +58,12 @@ tbody tr:hover,tbody tr.sel{background:color-mix(in srgb,var(--accent) 10%,trans
 .alerts li.hit b{color:var(--up)}
 #toasts{position:fixed;right:16px;bottom:16px;z-index:10;display:grid;gap:8px;max-width:calc(100vw - 32px)}
 .toast{background:var(--card);border:1px solid var(--accent);border-radius:10px;padding:12px 14px;box-shadow:0 6px 24px rgba(0,0,0,.25);cursor:pointer}
+[hidden]{display:none!important}
+#pfPrice{width:210px}
+.pf-total{display:flex;flex-wrap:wrap;gap:8px 28px;margin:4px 0 12px}
+#pfTable tbody tr{cursor:default}
+#pfTable td button{padding:2px 10px;font-size:13px}
+#pfTable td:nth-child(2),#pfTable th:nth-child(2){text-align:right}
 </style>
 </head>
 <body>
@@ -108,6 +114,29 @@ tbody tr:hover,tbody tr.sel{background:color-mix(in srgb,var(--accent) 10%,trans
   </section>
 
   <section class="card">
+    <h2 data-i="portfolio"></h2>
+    <div class="pf-total" id="pfTotal">
+      <div><div class="label" data-i="pfValue"></div><div class="value" id="pfValue"></div></div>
+      <div><div class="label" data-i="pfCost"></div><div class="value" id="pfCost"></div></div>
+      <div><div class="label" data-i="pfPl"></div><div class="value" id="pfPl"></div></div>
+    </div>
+    <form class="alert-form" id="pfForm">
+      <b id="pfCoin"></b>
+      <input id="pfAmount" type="number" min="0" step="any" required>
+      <input id="pfPrice" type="number" min="0" step="any" required>
+      <button type="submit" data-i="pfAdd"></button>
+    </form>
+    <p class="muted alert-msg" id="pfMsg" role="status"></p>
+    <div class="tablewrap">
+      <table id="pfTable">
+        <thead><tr><th data-i="colCoin"></th><th data-i="pfAmount"></th><th data-i="pfBuy"></th><th data-i="pfValue"></th><th data-i="pfPl"></th><th></th></tr></thead>
+        <tbody id="pfBody"></tbody>
+      </table>
+    </div>
+    <p class="muted" data-i="pfNote"></p>
+  </section>
+
+  <section class="card">
     <h2 data-i="alerts"></h2>
     <form class="alert-form" id="alertForm">
       <b id="alertCoin"></b>
@@ -150,6 +179,10 @@ const T = {
     chartError: 'Chart data unavailable.',
     scenarioNote: 'Scenario band = ±1 standard deviation of recent price deviations from the 30-day linear trend. This is not a prediction.',
     disclaimer: 'Thompson Crypto is an information tool, not financial advice. Crypto prices are highly volatile. Do your own research before investing.',
+    stale: 'Live prices are temporarily unavailable. Showing prices from {t}.',
+    portfolio: 'My portfolio', pfValue: 'Value now', pfCost: 'Invested', pfPl: 'Profit / loss', pfAdd: 'Add purchase',
+    pfAmount: 'Amount', pfBuy: 'Buy price', pfBuyLabel: 'Price per coin, USD', pfEmpty: 'No purchases yet. Choose a coin at the top, then enter the amount and the price you paid per coin.',
+    pfNote: 'For tracking only; nothing is bought or sold here. Fees and taxes are not included. Saved in this browser only.',
     alerts: 'Price alerts', above: 'rises to', below: 'falls to', addAlert: 'Add alert', enableNotif: 'Enable notifications',
     priceLabel: 'Alert price in USD', dirLabel: 'Alert direction', remove: 'Remove', now: 'now', reached: 'Reached', noAlerts: 'No alerts yet.',
     already: 'The price is already there. Choose a different price.', noPrice: 'Current price is not available yet. Try again shortly.',
@@ -170,6 +203,10 @@ const T = {
     chartError: 'Grafiko duomenys nepasiekiami.',
     scenarioNote: 'Scenarijaus juosta = ±1 standartinis nuokrypis nuo 30 dienų tiesinės tendencijos. Tai nėra prognozė.',
     disclaimer: 'Thompson Crypto yra informacinis įrankis, o ne finansinė rekomendacija. Kriptovaliutų kainos labai svyruoja. Prieš investuodami pasidomėkite pats.',
+    stale: 'Naujausios kainos laikinai nepasiekiamos. Rodomos kainos: {t}.',
+    portfolio: 'Mano portfelis', pfValue: 'Dabartinė vertė', pfCost: 'Investuota', pfPl: 'Pelnas / nuostolis', pfAdd: 'Pridėti pirkimą',
+    pfAmount: 'Kiekis', pfBuy: 'Pirkimo kaina', pfBuyLabel: 'Vienos monetos kaina, USD', pfEmpty: 'Pirkimų dar nėra. Viršuje pasirinkite monetą, tada įrašykite kiekį ir vienos monetos pirkimo kainą.',
+    pfNote: 'Tik stebėjimui; čia niekas neperkama ir neparduodama. Mokesčiai ir komisiniai neįskaičiuoti. Saugoma tik šioje naršyklėje.',
     alerts: 'Kainų įspėjimai', above: 'pakils iki', below: 'nukris iki', addAlert: 'Pridėti', enableNotif: 'Įjungti pranešimus',
     priceLabel: 'Įspėjimo kaina USD', dirLabel: 'Įspėjimo kryptis', remove: 'Pašalinti', now: 'dabar', reached: 'Pasiekta', noAlerts: 'Įspėjimų dar nėra.',
     already: 'Kaina jau pasiekta. Pasirinkite kitą kainą.', noPrice: 'Dabartinė kaina dar nežinoma. Bandykite netrukus.',
@@ -304,24 +341,39 @@ async function getJSON(url) {
   return r.json();
 }
 
+// Last good responses, so a rate-limited request does not blank the page.
+function readCache(key) {
+  try { const c = JSON.parse(localStorage.getItem('tc-cache:' + key)); return c && c.at && Array.isArray(c.data) ? c : null; } catch (e) { return null; }
+}
+function writeCache(key, data) {
+  try { localStorage.setItem('tc-cache:' + key, JSON.stringify({ at: Date.now(), data })); } catch (e) {}
+}
+
 async function loadMarkets() {
   try {
     state.markets = await getJSON('https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=20&page=1&sparkline=true&price_change_percentage=24h,7d');
     state.marketError = false;
+    state.marketsAt = Date.now();
+    writeCache('markets', state.markets);
     await checkAlerts();
   } catch (e) {
     state.marketError = true;
+    const c = state.markets ? null : readCache('markets');
+    if (c) { state.markets = c.data; state.marketsAt = c.at; }
   }
 }
 
 async function loadSeries() {
   const key = seriesKey();
-  if (state.series[key] !== undefined) return;
+  if (state.series[key]) return;
+  const c = readCache(key);
+  if (c && Date.now() - c.at < 3600000) { state.series[key] = c.data; return; }
   try {
     const d = await getJSON(`https://api.coingecko.com/api/v3/coins/${encodeURIComponent(state.coin)}/market_chart?vs_currency=usd&days=${state.days}&interval=daily`);
     state.series[key] = d.prices.map(p => p[1]);
+    writeCache(key, state.series[key]);
   } catch (e) {
-    state.series[key] = null;
+    state.series[key] = c && Date.now() - c.at < 86400000 ? c.data : null;
   }
 }
 
@@ -357,7 +409,8 @@ const alertText = a => `${a.sym} ${t(a.dir)} ${fmtMoney(a.price)}`;
 
 async function checkAlerts() {
   // Coins that have left the top 20 still need a price.
-  const missing = [...new Set(alerts.filter(a => !a.hitAt && !state.markets.some(m => m.id === a.coin)).map(a => a.coin))];
+  const wanted = [...alerts.filter(a => !a.hitAt), ...holdings].map(x => x.coin);
+  const missing = [...new Set(wanted)].filter(id => !state.markets.some(m => m.id === id));
   extraPrices = {};
   if (missing.length) {
     try {
@@ -431,6 +484,83 @@ document.getElementById('notifyBtn').addEventListener('click', async () => {
   renderAlerts();
 });
 
+// ---------- portfolio ----------
+const PF_KEY = 'tc-portfolio';
+let holdings = [], pfMsg = '';
+function readHoldings() {
+  try {
+    const a = JSON.parse(localStorage.getItem(PF_KEY));
+    return Array.isArray(a) ? a.filter(x => x && x.id && x.coin && x.amount > 0 && x.price >= 0) : [];
+  } catch (e) { return []; }
+}
+holdings = readHoldings();
+function saveHoldings() {
+  try { localStorage.setItem(PF_KEY, JSON.stringify(holdings)); return true; } catch (e) { return false; }
+}
+window.addEventListener('storage', e => { if (e.key === PF_KEY) { holdings = readHoldings(); renderPortfolio(); } });
+
+function plText(value, cost) {
+  if (value == null) return '–';
+  const d = value - cost;
+  const money = new Intl.NumberFormat(locale(), { style: 'currency', currency: 'USD', maximumFractionDigits: 2, signDisplay: 'exceptZero' }).format(d);
+  return cost > 0 ? `${money} (${fmtPct(d / cost * 100)})` : money;
+}
+const plClass = (value, cost) => value == null || value === cost ? '' : value > cost ? 'up' : 'down';
+
+function renderPortfolio() {
+  document.getElementById('pfCoin').textContent = document.getElementById('alertCoin').textContent;
+  [['pfAmount', 'pfAmount'], ['pfPrice', 'pfBuyLabel']].forEach(([id, key]) => {
+    const el = document.getElementById(id);
+    el.placeholder = t(key); el.setAttribute('aria-label', t(key));
+  });
+  const has = holdings.length > 0;
+  document.getElementById('pfMsg').textContent = pfMsg ? t(pfMsg) : has ? '' : t('pfEmpty');
+  document.getElementById('pfTotal').hidden = !has;
+  document.getElementById('pfTable').hidden = !has;
+  const body = document.getElementById('pfBody');
+  body.textContent = '';
+  let total = 0, invested = 0;
+  holdings.forEach(h => {
+    const p = priceOf(h.coin), cost = h.amount * h.price, value = p == null ? null : h.amount * p;
+    invested += cost;
+    // One unknown price makes the total unknown, rather than silently too low.
+    total = total == null || value == null ? null : total + value;
+    const tr = document.createElement('tr');
+    const amount = new Intl.NumberFormat(locale(), { maximumFractionDigits: 8 }).format(h.amount);
+    [h.sym, amount, fmtMoney(h.price), fmtMoney(value), plText(value, cost)].forEach((txt, i) => {
+      const td = document.createElement('td');
+      td.textContent = txt;
+      if (i === 4) td.className = plClass(value, cost);
+      tr.appendChild(td);
+    });
+    const td = document.createElement('td'), x = document.createElement('button');
+    x.type = 'button'; x.textContent = t('remove'); x.dataset.id = h.id;
+    x.setAttribute('aria-label', `${t('remove')}: ${h.sym} ${amount}`);
+    td.appendChild(x); tr.appendChild(td); body.appendChild(tr);
+  });
+  setText('pfValue', fmtMoney(total));
+  setText('pfCost', fmtMoney(invested));
+  setText('pfPl', plText(total, invested), plClass(total, invested));
+}
+
+document.getElementById('pfForm').addEventListener('submit', e => {
+  e.preventDefault();
+  const a = document.getElementById('pfAmount'), b = document.getElementById('pfPrice');
+  const amount = Number(a.value), price = Number(b.value);
+  if (!(amount > 0) || !(price >= 0)) return;
+  holdings.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), coin: state.coin,
+    sym: document.getElementById('pfCoin').textContent, amount, price });
+  pfMsg = saveHoldings() ? '' : 'notSaved';
+  a.value = ''; b.value = '';
+  renderPortfolio();
+});
+document.getElementById('pfBody').addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  holdings = holdings.filter(h => h.id !== b.dataset.id);
+  pfMsg = ''; saveHoldings(); renderPortfolio();
+});
+
 function renderTable() {
   const tb = document.getElementById('tbody');
   tb.textContent = '';
@@ -481,10 +611,12 @@ function render() {
   });
   renderTable();
   renderAlerts();
+  renderPortfolio();
 
   const status = document.getElementById('status');
   const m = state.markets ? state.markets.find(x => x.id === state.coin) : null;
-  status.textContent = !state.markets ? (state.marketError ? t('error') : t('loading')) : '';
+  status.textContent = !state.markets ? (state.marketError ? t('error') : t('loading'))
+    : state.marketError ? t('stale').replace('{t}', new Date(state.marketsAt).toLocaleString(locale(), { dateStyle: 'short', timeStyle: 'short' })) : '';
 
   const ch = m ? m.price_change_percentage_24h : null;
   setText('vPrice', m ? fmtMoney(m.current_price) : '–');
@@ -493,6 +625,13 @@ function render() {
   setText('vVol', m ? fmtBig(m.total_volume) : '–');
 
   const prices = state.series[seriesKey()];
+  if (!prices) {
+    // Never leave another coin's chart or signals on screen.
+    const cv = document.getElementById('chart');
+    cv.width = cv.width;
+    setText('signal', '–', ''); setText('rsiVal', '–', '');
+    document.getElementById('rsiStatus').textContent = '';
+  }
   if (prices === undefined) {
     document.getElementById('sigDetail').textContent = t('loading');
   } else if (prices === null || prices.length < 2) {
@@ -565,7 +704,7 @@ window.addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer
   buildCoinSelect();
   await loadSeries();
   render();
-  setInterval(async () => { await loadMarkets(); buildCoinSelect(); render(); }, 60000);
+  setInterval(async () => { await loadMarkets(); await loadSeries(); buildCoinSelect(); render(); }, 60000);
 })();
 </script>
 </body>
