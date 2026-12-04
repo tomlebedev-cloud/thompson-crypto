@@ -49,6 +49,15 @@ tbody tr{cursor:pointer}
 tbody tr:hover,tbody tr.sel{background:color-mix(in srgb,var(--accent) 10%,transparent)}
 .sym{color:var(--muted);font-size:12px;margin-left:6px}
 @media (max-width:600px){.spark{display:none}}
+.alert-form{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.alert-form input{font:inherit;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px 10px;width:150px}
+.alert-msg{min-height:1.5em;margin:6px 0}
+.alerts{list-style:none;margin:0 0 8px;padding:0}
+.alerts li{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;padding:8px 0;border-top:1px solid var(--line)}
+.alerts li button{margin-left:auto;padding:2px 10px;font-size:13px}
+.alerts li.hit b{color:var(--up)}
+#toasts{position:fixed;right:16px;bottom:16px;z-index:10;display:grid;gap:8px;max-width:calc(100vw - 32px)}
+.toast{background:var(--card);border:1px solid var(--accent);border-radius:10px;padding:12px 14px;box-shadow:0 6px 24px rgba(0,0,0,.25);cursor:pointer}
 </style>
 </head>
 <body>
@@ -99,6 +108,21 @@ tbody tr:hover,tbody tr.sel{background:color-mix(in srgb,var(--accent) 10%,trans
   </section>
 
   <section class="card">
+    <h2 data-i="alerts"></h2>
+    <form class="alert-form" id="alertForm">
+      <b id="alertCoin"></b>
+      <select id="alertDir"><option value="above" data-i="above"></option><option value="below" data-i="below"></option></select>
+      <input id="alertPrice" type="number" min="0" step="any" required>
+      <span class="muted">USD</span>
+      <button type="submit" data-i="addAlert"></button>
+      <button type="button" id="notifyBtn" data-i="enableNotif"></button>
+    </form>
+    <p class="muted alert-msg" id="alertMsg" role="status"></p>
+    <ul class="alerts" id="alertList"></ul>
+    <p class="muted" data-i="alertNote"></p>
+  </section>
+
+  <section class="card">
     <h2 data-i="overview"></h2>
     <div class="tablewrap">
       <table>
@@ -111,6 +135,7 @@ tbody tr:hover,tbody tr.sel{background:color-mix(in srgb,var(--accent) 10%,trans
   <p class="disclaimer" data-i="disclaimer"></p>
 </div>
 
+<div id="toasts" role="alert"></div>
 <script>
 const LANG_KEY = 'tc-lang';
 const T = {
@@ -125,6 +150,12 @@ const T = {
     chartError: 'Chart data unavailable.',
     scenarioNote: 'Scenario band = ±1 standard deviation of recent price deviations from the 30-day linear trend. This is not a prediction.',
     disclaimer: 'Thompson Crypto is an information tool, not financial advice. Crypto prices are highly volatile. Do your own research before investing.',
+    alerts: 'Price alerts', above: 'rises to', below: 'falls to', addAlert: 'Add alert', enableNotif: 'Enable notifications',
+    priceLabel: 'Alert price in USD', dirLabel: 'Alert direction', remove: 'Remove', now: 'now', reached: 'Reached', noAlerts: 'No alerts yet.',
+    already: 'The price is already there. Choose a different price.', noPrice: 'Current price is not available yet. Try again shortly.',
+    notifDenied: 'Notifications are blocked in your browser settings. Alerts will still show on this page.',
+    notSaved: 'Your browser blocked saving. Alerts will be lost when you close this page.',
+    alertNote: 'Alerts work only while this page is open; prices are checked about once a minute. They are saved in this browser only.',
     langBtn: 'LT',
     overview: 'Market overview – top 20', colCoin: 'Coin', col24: '24h', col7: '7d', colSpark: 'Last 7 days'
   },
@@ -139,6 +170,12 @@ const T = {
     chartError: 'Grafiko duomenys nepasiekiami.',
     scenarioNote: 'Scenarijaus juosta = ±1 standartinis nuokrypis nuo 30 dienų tiesinės tendencijos. Tai nėra prognozė.',
     disclaimer: 'Thompson Crypto yra informacinis įrankis, o ne finansinė rekomendacija. Kriptovaliutų kainos labai svyruoja. Prieš investuodami pasidomėkite pats.',
+    alerts: 'Kainų įspėjimai', above: 'pakils iki', below: 'nukris iki', addAlert: 'Pridėti', enableNotif: 'Įjungti pranešimus',
+    priceLabel: 'Įspėjimo kaina USD', dirLabel: 'Įspėjimo kryptis', remove: 'Pašalinti', now: 'dabar', reached: 'Pasiekta', noAlerts: 'Įspėjimų dar nėra.',
+    already: 'Kaina jau pasiekta. Pasirinkite kitą kainą.', noPrice: 'Dabartinė kaina dar nežinoma. Bandykite netrukus.',
+    notifDenied: 'Pranešimai užblokuoti naršyklės nustatymuose. Įspėjimai vis tiek bus rodomi šiame puslapyje.',
+    notSaved: 'Naršyklė neleido išsaugoti. Uždarius puslapį įspėjimai dings.',
+    alertNote: 'Įspėjimai veikia tik tada, kai šis puslapis atidarytas; kainos tikrinamos maždaug kas minutę. Jie saugomi tik šioje naršyklėje.',
     langBtn: 'EN',
     overview: 'Rinkos apžvalga – top 20', colCoin: 'Moneta', col24: '24 val.', col7: '7 d.', colSpark: 'Paskutinės 7 d.'
   }
@@ -271,6 +308,7 @@ async function loadMarkets() {
   try {
     state.markets = await getJSON('https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=20&page=1&sparkline=true&price_change_percentage=24h,7d');
     state.marketError = false;
+    await checkAlerts();
   } catch (e) {
     state.marketError = true;
   }
@@ -293,6 +331,105 @@ function sparkSvg(arr, up) {
   const pts = arr.map((v, i) => `${(i / (arr.length - 1) * w).toFixed(1)},${(h - 2 - (v - mn) / (mx - mn || 1) * (h - 4)).toFixed(1)}`).join(' ');
   return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true"><polyline fill="none" stroke="var(${up ? '--up' : '--down'})" stroke-width="1.5" points="${pts}"/></svg>`;
 }
+
+// ---------- price alerts ----------
+const ALERT_KEY = 'tc-alerts';
+let alerts = [], alertMsg = '', extraPrices = {};
+function readAlerts() {
+  try {
+    const a = JSON.parse(localStorage.getItem(ALERT_KEY));
+    return Array.isArray(a) ? a.filter(x => x && x.id && x.coin && x.price > 0) : [];
+  } catch (e) { return []; }
+}
+alerts = readAlerts();
+function saveAlerts() {
+  try { localStorage.setItem(ALERT_KEY, JSON.stringify(alerts)); return true; } catch (e) { return false; }
+}
+// Keep several open tabs in step.
+window.addEventListener('storage', e => { if (e.key === ALERT_KEY) { alerts = readAlerts(); renderAlerts(); } });
+
+const priceOf = id => {
+  const m = (state.markets || []).find(x => x.id === id);
+  return m ? m.current_price : extraPrices[id];
+};
+const isHit = (a, p) => p != null && (a.dir === 'above' ? p >= a.price : p <= a.price);
+const alertText = a => `${a.sym} ${t(a.dir)} ${fmtMoney(a.price)}`;
+
+async function checkAlerts() {
+  // Coins that have left the top 20 still need a price.
+  const missing = [...new Set(alerts.filter(a => !a.hitAt && !state.markets.some(m => m.id === a.coin)).map(a => a.coin))];
+  extraPrices = {};
+  if (missing.length) {
+    try {
+      const d = await getJSON(`https://api.coingecko.com/api/v3/simple/price?vs_currencies=usd&ids=${missing.map(encodeURIComponent).join(',')}`);
+      missing.forEach(id => { extraPrices[id] = d[id] && d[id].usd; });
+    } catch (e) {}
+  }
+  const hits = alerts.filter(a => !a.hitAt && isHit(a, priceOf(a.coin)));
+  if (!hits.length) return;
+  hits.forEach(a => { a.hitAt = Date.now(); a.hitPrice = priceOf(a.coin); });
+  saveAlerts();
+  hits.forEach(notify);
+}
+
+function notify(a) {
+  const text = `${t('reached')}: ${alertText(a)} (${t('now')} ${fmtMoney(a.hitPrice)})`;
+  const el = document.createElement('div');
+  el.className = 'toast'; el.textContent = text;
+  el.addEventListener('click', () => el.remove());
+  document.getElementById('toasts').appendChild(el);
+  // Some mobile browsers expose Notification but throw when it is constructed.
+  try {
+    if ('Notification' in window && Notification.permission === 'granted') new Notification('Thompson Crypto', { body: text, tag: a.id });
+  } catch (e) {}
+}
+
+function renderAlerts() {
+  const m = (state.markets || []).find(x => x.id === state.coin);
+  const sym = m ? m.symbol.toUpperCase() : (COINS.find(c => c[0] === state.coin) || ['', state.coin])[1];
+  document.getElementById('alertCoin').textContent = sym;
+  document.getElementById('alertPrice').setAttribute('aria-label', t('priceLabel'));
+  document.getElementById('alertDir').setAttribute('aria-label', t('dirLabel'));
+  document.getElementById('alertMsg').textContent = alertMsg ? t(alertMsg) : (alerts.length ? '' : t('noAlerts'));
+  document.getElementById('notifyBtn').hidden = !('Notification' in window) || Notification.permission === 'granted';
+  const ul = document.getElementById('alertList');
+  ul.textContent = '';
+  alerts.forEach(a => {
+    const li = document.createElement('li'), b = document.createElement('b'), s = document.createElement('span'), x = document.createElement('button');
+    if (a.hitAt) li.className = 'hit';
+    b.textContent = alertText(a);
+    s.className = 'muted';
+    s.textContent = a.hitAt
+      ? `${t('reached')} ${new Date(a.hitAt).toLocaleString(locale(), { dateStyle: 'short', timeStyle: 'short' })}`
+      : `${t('now')} ${fmtMoney(priceOf(a.coin))}`;
+    x.type = 'button'; x.textContent = t('remove'); x.dataset.id = a.id;
+    x.setAttribute('aria-label', `${t('remove')}: ${alertText(a)}`);
+    li.append(b, s, x); ul.appendChild(li);
+  });
+}
+
+document.getElementById('alertForm').addEventListener('submit', e => {
+  e.preventDefault();
+  const input = document.getElementById('alertPrice');
+  const price = Number(input.value), cur = priceOf(state.coin);
+  if (!(price > 0)) return;
+  const a = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), coin: state.coin,
+    sym: document.getElementById('alertCoin').textContent, dir: document.getElementById('alertDir').value, price };
+  if (cur == null) alertMsg = 'noPrice';
+  else if (isHit(a, cur)) alertMsg = 'already';
+  else { alerts.push(a); alertMsg = saveAlerts() ? '' : 'notSaved'; input.value = ''; }
+  renderAlerts();
+});
+document.getElementById('alertList').addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  alerts = alerts.filter(a => a.id !== b.dataset.id);
+  alertMsg = ''; saveAlerts(); renderAlerts();
+});
+document.getElementById('notifyBtn').addEventListener('click', async () => {
+  alertMsg = (await Notification.requestPermission()) === 'denied' ? 'notifDenied' : '';
+  renderAlerts();
+});
 
 function renderTable() {
   const tb = document.getElementById('tbody');
@@ -343,6 +480,7 @@ function render() {
     b.classList.toggle('on', d === state.days);
   });
   renderTable();
+  renderAlerts();
 
   const status = document.getElementById('status');
   const m = state.markets ? state.markets.find(x => x.id === state.coin) : null;
